@@ -2,128 +2,127 @@
 pipeline {
     agent any
 
+    options {
+        timestamps()
+    }
+
     environment {
-        APP_NAME = 'DevOpsCompany'
-        BUILD_DIR = 'website'
+        IMAGE_TAG = "${BUILD_NUMBER}"
     }
 
     stages {
 
-        stage('Welcome') {
+        stage('Checkout') {
             steps {
-                echo 'Starting DevOps Website Pipeline'
+                checkout scm
+                echo 'Project downloaded successfully'
             }
         }
 
-        stage('Check Environment') {
+        stage('Build Docker Images') {
             steps {
                 sh '''
-                    echo "Application: $APP_NAME"
-                    echo "Build Number: $BUILD_NUMBER"
-                    echo "Workspace: $WORKSPACE"
-                    echo "Checking Linux environment..."
-                    pwd
-                    ls -la
+                    set -e
+
+                    echo "Building Cart"
+                    docker build \
+                      -f docker/Dockerfile.node \
+                      --build-arg APP_DIR=cart \
+                      -t ${DOCKERHUB_USER}/cart:${IMAGE_TAG} .
+
+                    echo "Building Catalogue"
+                    docker build \
+                      -f docker/Dockerfile.node \
+                      --build-arg APP_DIR=catalogue \
+                      -t ${DOCKERHUB_USER}/catalogue:${IMAGE_TAG} .
+
+                    echo "Building User"
+                    docker build \
+                      -f docker/Dockerfile.node \
+                      --build-arg APP_DIR=user \
+                      -t ${DOCKERHUB_USER}/user:${IMAGE_TAG} .
+
+                    echo "Building Payment"
+                    docker build \
+                      -f docker/Dockerfile.payment \
+                      -t ${DOCKERHUB_USER}/payment:${IMAGE_TAG} .
+
+                    echo "Building Dispatch"
+                    docker build \
+                      -f docker/Dockerfile.dispatch \
+                      -t ${DOCKERHUB_USER}/dispatch:${IMAGE_TAG} .
+
+                    echo "Building Ratings"
+                    docker build \
+                      -f docker/Dockerfile.ratings \
+                      -t ${DOCKERHUB_USER}/ratings:${IMAGE_TAG} .
                 '''
             }
         }
 
-        stage('Create Website') {
+        stage('Verify Images') {
             steps {
                 sh '''
-                    mkdir -p "$BUILD_DIR"
+                    set -e
+                    docker image inspect \
+                      ${DOCKERHUB_USER}/cart:${IMAGE_TAG}
+                    docker image inspect \
+                      ${DOCKERHUB_USER}/catalogue:${IMAGE_TAG}
+                    docker image inspect \
+                      ${DOCKERHUB_USER}/user:${IMAGE_TAG}
+                    docker image inspect \
+                      ${DOCKERHUB_USER}/payment:${IMAGE_TAG}
+                    docker image inspect \
+                      ${DOCKERHUB_USER}/dispatch:${IMAGE_TAG}
+                    docker image inspect \
+                      ${DOCKERHUB_USER}/ratings:${IMAGE_TAG}
 
-                    cat > "$BUILD_DIR/index.html" <<'EOF'
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport"
-          content="width=device-width, initial-scale=1.0">
-    <title>DevOps Company</title>
-    <style>
-        body {
-            font-family: Arial, sans-serif;
-            text-align: center;
-            background: #eef2ff;
-            padding: 60px 20px;
-        }
-        h1 {
-            color: #174ea6;
-        }
-        .card {
-            background: white;
-            padding: 30px;
-            margin: auto;
-            max-width: 600px;
-            border-radius: 12px;
-        }
-    </style>
-</head>
-<body>
-    <div class="card">
-        <h1>Welcome to DevOps Company!</h1>
-        <p>Built automatically using Jenkins Pipeline.</p>
-        <p>Tools: GitHub, Jenkins, Docker and AWS.</p>
-        <p>Status: Website build successful.</p>
-    </div>
-</body>
-</html>
-EOF
-
-                    echo "Website files created."
+                    echo "All six images verified successfully"
                 '''
             }
         }
 
-        stage('Test Website') {
+        stage('Docker Hub Login and Push') {
             steps {
-                sh '''
-                    test -f "$BUILD_DIR/index.html"
-                    grep -q "Welcome to DevOps Company!" \
-                        "$BUILD_DIR/index.html"
-                    grep -q "Jenkins Pipeline" \
-                        "$BUILD_DIR/index.html"
+                withCredentials([
+                    usernamePassword(
+                        credentialsId: 'dockerhub-creds',
+                        usernameVariable: 'DOCKERHUB_USER',
+                        passwordVariable: 'DOCKERHUB_TOKEN'
+                    )
+                ]) {
+                    sh '''
+                        set -e
 
-                    echo "All website tests passed!"
-                '''
-            }
-        }
+                        printf '%s' "$DOCKERHUB_TOKEN" |
+                          docker login \
+                            --username "$DOCKERHUB_USER" \
+                            --password-stdin
 
-        stage('Build Report') {
-            steps {
-                sh '''
-                    {
-                        echo "Application: $APP_NAME"
-                        echo "Build Number: $BUILD_NUMBER"
-                        echo "Build Date: $(date)"
-                        echo "Result: SUCCESS"
-                    } > "$BUILD_DIR/build-report.txt"
+                        for SERVICE in cart catalogue user payment dispatch ratings
+                        do
+                            docker push \
+                              "$DOCKERHUB_USER/$SERVICE:$IMAGE_TAG"
+                        done
 
-                    cat "$BUILD_DIR/build-report.txt"
-                '''
-            }
-        }
-
-        stage('Archive Artifacts') {
-            steps {
-                archiveArtifacts artifacts: 'website/**',
-                                 fingerprint: true
+                        docker logout
+                    '''
+                }
             }
         }
     }
 
     post {
         success {
-            echo 'SUCCESS: Website built and archived!'
+            echo 'SUCCESS: All six images built and pushed!'
         }
 
         failure {
-            echo 'FAILURE: Check the Console Output.'
+            echo 'FAILED: Check the Jenkins console output.'
         }
 
         always {
-            echo 'Pipeline execution finished.'
+            echo 'Pipeline execution completed.'
         }
     }
 }
